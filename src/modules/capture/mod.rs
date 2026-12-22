@@ -256,6 +256,10 @@ Stops capturing video.",
 );
 
 pub fn cap_stop(marker: MainThreadMarker) {
+    finish_capture(marker, true);
+}
+
+fn finish_capture(marker: MainThreadMarker, mut complete: bool) {
     unsafe {
         let mut state = STATE.borrow_mut(marker);
         if let State::Recording(ref mut recorder) = *state {
@@ -265,7 +269,10 @@ pub fn cap_stop(marker: MainThreadMarker) {
                     let extra = BXT_CAP_SOUND_EXTRA.as_f32(marker);
                     capture_sound(marker, SoundCaptureMode::Remaining { extra });
                 }
-                Err(err) => error!("{:?}", err),
+                Err(err) => {
+                    complete = false;
+                    error!("{err:?}");
+                }
             }
         }
     }
@@ -273,14 +280,18 @@ pub fn cap_stop(marker: MainThreadMarker) {
     // Couldn't replace above because capture_sound() needs the state in place.
     let old_state = mem::replace(&mut *STATE.borrow_mut(marker), State::Idle);
     let stopped = !matches!(old_state, State::Idle);
-    if let State::Recording(recorder) = old_state {
-        if let Some(ffmpeg_output) = recorder.finish() {
-            let output = ffmpeg_output.trim();
-            if !output.is_empty() {
-                warn!("FFmpeg output:\n{}", output);
-                con_print(marker, &format!("FFmpeg output:\n{output}\n"));
-            }
-        }
+    let result = match old_state {
+        State::Idle => None,
+        State::Starting(..) => Some("Recording cancelled before first frame.".to_owned()),
+        State::Recording(recorder) => Some(match recorder.finish() {
+            Ok(msg) if complete => msg,
+            Ok(_) => "Recording incomplete.".to_owned(),
+            Err(err) => format!("Recording failed: {err:#}"),
+        }),
+    };
+    if let Some(msg) = result {
+        info!("{}", msg.trim());
+        con_print(marker, &format!("{}\n", msg.trim()));
     }
 
     if stopped {
@@ -383,7 +394,7 @@ pub unsafe fn capture_frame(marker: MainThreadMarker) {
         error!("{:?}", err);
         con_print(marker, "Error during recording, stopping.\n");
         drop(state);
-        cap_stop(marker);
+        finish_capture(marker, false);
         return;
     }
 
@@ -400,7 +411,7 @@ pub unsafe fn capture_frame(marker: MainThreadMarker) {
             ),
         );
         drop(state);
-        cap_stop(marker);
+        finish_capture(marker, false);
         return;
     }
 
@@ -409,7 +420,7 @@ pub unsafe fn capture_frame(marker: MainThreadMarker) {
         error!("{:?}", err);
         con_print(marker, "Error during recording, stopping.\n");
         drop(state);
-        cap_stop(marker);
+        finish_capture(marker, false);
     }
 }
 
