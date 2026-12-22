@@ -236,43 +236,28 @@ impl Vulkan {
 
         // Barrier for the acquired buffer image must've been inserted by previous code.
 
-        // Blit image_frame to image_acquired.
-        let image_blit = vk::ImageBlit::builder()
-            .src_subresource(vk::ImageSubresourceLayers {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                layer_count: 1,
-                ..Default::default()
-            })
-            .src_offsets([
-                vk::Offset3D::default(),
-                vk::Offset3D {
-                    x: self.width as i32,
-                    y: self.height as i32,
-                    z: 1,
-                },
-            ])
-            .dst_subresource(vk::ImageSubresourceLayers {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                layer_count: 1,
-                ..Default::default()
-            })
-            .dst_offsets([
-                vk::Offset3D::default(),
-                vk::Offset3D {
-                    x: self.width as i32,
-                    y: self.height as i32,
-                    z: 1,
-                },
-            ]);
-
-        self.device.cmd_blit_image(
+        // Both images are single-sample RGBA8 with identical extents. A copy also
+        // works on compute-only queues, where vkCmdBlitImage is unavailable.
+        let layers = vk::ImageSubresourceLayers {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            layer_count: 1,
+            ..Default::default()
+        };
+        let region = vk::ImageCopy::builder()
+            .src_subresource(layers)
+            .dst_subresource(layers)
+            .extent(vk::Extent3D {
+                width: self.width,
+                height: self.height,
+                depth: 1,
+            });
+        self.device.cmd_copy_image(
             self.command_buffer_acquire,
             self.image_frame,
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             self.image_acquired,
             vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            &[*image_blit],
-            vk::Filter::NEAREST,
+            &[*region],
         );
 
         // Transfer image_frame back to OpenGL.
