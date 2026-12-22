@@ -8,6 +8,7 @@ use thiserror::Error;
 pub struct Muxer {
     child: Child,
     video_pts: u64,
+    audio_only: bool,
     audio_pts: u64,
 }
 
@@ -224,6 +225,7 @@ impl Muxer {
             child,
             video_pts: 0,
             audio_pts: 0,
+            audio_only: filename.ends_with(".wav"),
         })
     }
 
@@ -308,10 +310,41 @@ impl Muxer {
         Ok(())
     }
 
+    pub fn counts(&self) -> io::Result<(u64, u64)> {
+        check_media(self.audio_only, self.video_pts, self.audio_pts).map_err(io::Error::other)?;
+        Ok((self.video_pts, self.audio_pts))
+    }
+
     /// Waits for the child process to exit and returns its output.
     #[instrument(name = "Muxer::close", skip_all)]
-    pub fn close(self) -> String {
-        let output = self.child.wait_with_output().unwrap();
-        String::from_utf8_lossy(&output.stderr).into_owned()
+    pub fn close(self) -> io::Result<String> {
+        let output = self.child.wait_with_output()?;
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "FFmpeg failed ({}): {diagnostics}",
+                output.status
+            )));
+        }
+        Ok(diagnostics.into_owned())
     }
+}
+
+fn check_media(audio_only: bool, frames: u64, samples: u64) -> Result<(), &'static str> {
+    if audio_only && samples == 0 {
+        return Err("No audio samples written");
+    }
+    if !audio_only && frames == 0 {
+        return Err("No video frames written");
+    }
+    Ok(())
+}
+
+#[test]
+fn require_data_for_the_requested_stream() {
+    assert!(check_media(false, 0, 0).is_err());
+    assert!(check_media(false, 0, 22050).is_err());
+    assert!(check_media(true, 0, 22050).is_ok());
+    assert!(check_media(true, 60, 0).is_err());
+    assert!(check_media(false, 60, 22050).is_ok());
 }
